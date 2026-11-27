@@ -71,4 +71,4 @@ Live at https://followup.sakredstudio.ca/. The public repo `SakredStudio/followu
 git subtree push --prefix=projects/followup-buddy/app https://github.com/SakredStudio/followup.git main
 ```
 
-The workflow in `.github/workflows/deploy.yml` runs the tests and publishes the folder. Bump `CACHE_NAME` in `sw.js` first (currently `followup-buddy-v8`; the prefix keeps the old name on purpose) and keep every new file in `PRECACHE_ASSETS` (the acceptance test checks it).
+The workflow in `.github/workflows/deploy.yml` runs the tests and publishes the folder. Bump `CACHE_NAME` in `sw.js` first (currently `followup-buddy-v10`; the prefix keeps the old name on purpose) and keep every new file in `PRECACHE_ASSETS` (the acceptance test checks it).

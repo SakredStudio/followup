@@ -310,5 +310,14 @@
   "reactivate_body": "{count} leads 30+ din se chup hain. Ek festive hello aksar unhe wapas laata hai.",
   "reactivate_cta": "{count} ko phir jagao → kal",
   "reactivate_confirm": "{count} chup leads pe kal subah 9 baje ka follow-up lagayein? Message har ek ko aap hi karoge.",
-  "snack_reactivated": "{count} leads kal ki list mein wapas"
+  "snack_reactivated": "{count} leads kal ki list mein wapas",
+  "rate_card_title": "Google Play par Kal Pakka ko rate karein",
+  "rate_card_body": "Aapke stars aur review se doosre sellers ko Kal Pakka milta hai. Bas ek minute lagega.",
+  "rate_card_cta": "Google Play par rate karein",
+  "rate_card_later": "Baad mein",
+  "settings_feedback": "Feedback bhejein",
+  "settings_feedback_sub": "{email} par email karein. App ka version subject mein jud jata hai.",
+  "whats_new_label": "Naya",
+  "whats_new_text": "FollowUp Buddy ab Kal Pakka hai. Aapki leads aur reminders waise hi hain.",
+  "whats_new_dismiss": "Hatayein"
 }

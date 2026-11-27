@@ -1,5 +1,5 @@
 // Cache-first shell: installed phones only pick up a new release when this name changes. BUMP ON EVERY DEPLOY.
-const CACHE_NAME = 'followup-buddy-v8';
+const CACHE_NAME = 'followup-buddy-v10'; // v10 = 2026-11-26 anonymous Pulse counts (pulse.js); v9 = rating card, feedback link, what's new line (lib/nudges.js, lib/version.js)
 
 const PRECACHE_ASSETS = [
   './',
@@ -7,6 +7,7 @@ const PRECACHE_ASSETS = [
   './privacy.html',
   './styles.css',
   './app.js',
+  './pulse.js',
   './manifest.webmanifest',
   './i18n/en.json',
   './i18n/hi.json',
@@ -31,6 +32,8 @@ const PRECACHE_ASSETS = [
   './lib/photos.js',
   './lib/cloud.js',
   './lib/merge.js',
+  './lib/nudges.js',
+  './lib/version.js',
   './fonts/fonts.css',
   './fonts/JetBrainsMono-400-latin.woff2',
   './fonts/JetBrainsMono-400-latin-ext.woff2',

@@ -1103,3 +1103,52 @@ button, input, select, textarea, a.tap-target {
   right: max(16px, calc(50% - 215px + 16px));
   z-index: 31;
 }
+
+/* Rating card + what's new line (product polish 2026-11-26, rating card copied from Chanda / Bonrapi) */
+.rate-card {
+  background: var(--fub-card);
+  border: 1px solid var(--fub-line);
+  border-radius: var(--fub-r-md);
+  box-shadow: var(--fub-shadow-card);
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rate-card__title { font-size: 15px; font-weight: 800; color: var(--fub-ink); }
+.rate-card__body { font-size: 13px; color: var(--fub-ink-2); line-height: 1.45; }
+.rate-card__actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.rate-card__actions a.btn { text-decoration: none; }
+.whats-new {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--fub-emerald-tint);
+  border: 1px solid var(--fub-emerald-soft);
+  border-radius: var(--fub-r-sm);
+  padding: 8px 8px 8px 12px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--fub-ink);
+}
+.whats-new__tag {
+  flex: none;
+  background: var(--fub-emerald);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  border-radius: var(--fub-r-pill);
+  padding: 2px 8px;
+}
+.whats-new__text { flex: 1; line-height: 1.4; }
+.whats-new__close {
+  flex: none;
+  min-width: 40px;
+  min-height: 40px;
+  border: 0;
+  background: none;
+  color: var(--fub-ink-3);
+  font-size: 15px;
+  cursor: pointer;
+}

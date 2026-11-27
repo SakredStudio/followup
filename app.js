@@ -2,6 +2,10 @@
 import { registerTranslations, t, normalizeLang, LANG_LABELS } from './lib/i18n.js';
 import { isPlayBillingAvailable, getProPrices, activeProPlan, buyPro, subscriptionPatch, MANAGE_SUBSCRIPTIONS_URL } from './lib/billing.js';
 import { isReviewerCode } from './lib/reviewer.js';
+import { rateNudgeDue, whatsNewDue, firstRunSettingsPatch, WHATS_NEW_BUILD, isSampleLeadId } from './lib/nudges.js';
+import { feedbackMailto, FEEDBACK_EMAIL } from './lib/version.js';
+
+const PLAY_LISTING_URL = 'https://play.google.com/store/apps/details?id=com.sakredstudio.followupbuddy';
 import { initials, avatarColor, relTime, relPastTime, shortDate, formatHeaderDate, inr as formatINR } from './lib/format.js';
 import {
   loadState,
@@ -104,6 +108,7 @@ let uiState = {
   addSheetOpen: false,
   proSheetOpen: false,
   billingAvailable: false,
+  inPlayApp: false, // running inside the Play-installed app (TWA), not a browser tab
   billingBusy: false,
   billingNotice: '',
   proPrices: { monthly: '₹149', yearly: '₹999' },
@@ -149,6 +154,60 @@ function escapeHtml(str) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+/**
+ * Inside the Play-installed app (TWA) the first page load has an android-app:// referrer. Kept in
+ * sessionStorage so a reload in the same session still knows; Play Billing being available also proves it.
+ * Copied from Bonrapi / Chanda (detectPlayApp), product polish 2026-11-26.
+ */
+function detectPlayApp() {
+  try {
+    const ref = typeof document !== 'undefined' ? String(document.referrer || '') : '';
+    if (ref.startsWith('android-app://com.sakredstudio.followupbuddy')) {
+      sessionStorage.setItem('fub.inPlayApp', '1');
+      return true;
+    }
+    return sessionStorage.getItem('fub.inPlayApp') === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** One plain rating card on Today (Play app only, after real follow-ups over a week). See lib/nudges.js. */
+function renderRateCard(lang) {
+  if (!rateNudgeDue(appState, new Date(), { inPlayApp: uiState.inPlayApp })) return '';
+  return `<div class="rate-card" role="note">
+      <div class="rate-card__title">${escapeHtml(t(lang, 'rate_card_title'))}</div>
+      <div class="rate-card__body">${escapeHtml(t(lang, 'rate_card_body'))}</div>
+      <div class="rate-card__actions">
+        <a class="btn primary sm" id="btn-rate-now" href="${PLAY_LISTING_URL}" target="_blank" rel="noopener">${escapeHtml(t(lang, 'rate_card_cta'))}</a>
+        <button type="button" class="btn flat sm" id="btn-rate-later">${escapeHtml(t(lang, 'rate_card_later'))}</button>
+      </div>
+    </div>`;
+}
+
+/** One dismissible "what's new" line on Today, once per WHATS_NEW_BUILD, never on a first run. */
+function renderWhatsNew(lang) {
+  if (!whatsNewDue(appState.settings, WHATS_NEW_BUILD)) return '';
+  return `<div class="whats-new" role="status">
+      <span class="whats-new__tag">${escapeHtml(t(lang, 'whats_new_label'))}</span>
+      <span class="whats-new__text">${escapeHtml(t(lang, 'whats_new_text'))}</span>
+      <button type="button" class="whats-new__close" id="btn-whats-new-dismiss" aria-label="${escapeHtml(t(lang, 'whats_new_dismiss'))}">✕</button>
+    </div>`;
+}
+
+/**
+ * Anonymous Pulse count (approved 2026-11-26): one "followup_sent" per follow-up sent to a real lead.
+ * pulse.js sends only {app, event}; never on sample leads; never throws.
+ */
+function countFollowUpSent(leadId) {
+  if (isSampleLeadId(leadId)) return;
+  try {
+    if (typeof window !== 'undefined' && window.sakredPulse) window.sakredPulse.track('followup_sent');
+  } catch {
+    /* counting must never break the app */
+  }
 }
 
 function showSnack(msg) {
@@ -488,6 +547,7 @@ function renderTodayScreen(lang) {
       </div>
 
       <div class="fub-content">
+        ${renderWhatsNew(lang)}
         ${
           catchUp
             ? `<div style="background:var(--fub-marigold-soft); color:#5e3d02; border-radius:12px; padding:10px 14px; margin-bottom:10px; font-size:13px; font-weight:600;">
@@ -510,6 +570,8 @@ function renderTodayScreen(lang) {
               </div>
             </div>`;
         })()}
+
+        ${renderRateCard(lang)}
 
         <div class="today-hero">
           <div class="greet">${escapeHtml(firstName ? t(lang, 'today_greet', { firstName }) : t(lang, 'today_greet_anon'))}</div>
@@ -1019,6 +1081,7 @@ async function sendProductCard(lead, product, lang) {
     }
   }
   appState = logLeadEvent(appState, lead.id, 'contacted', `Sent product card: ${product.name}`);
+  countFollowUpSent(lead.id);
   showSnack(t(lang, shared ? 'snack_card_shared' : 'snack_card_downloaded'));
 }
 
@@ -1406,6 +1469,15 @@ function renderSettingsScreen(lang) {
             </div>
             <span style="color:var(--fub-ink-3);">›</span>
           </div>
+
+          <a class="setting" id="setting-row-feedback" href="${feedbackMailto()}" style="cursor:pointer; color:inherit; text-decoration:none;">
+            <div class="ico">✉️</div>
+            <div class="text">
+              <div class="t">${escapeHtml(t(lang, 'settings_feedback'))}</div>
+              <div class="s">${escapeHtml(t(lang, 'settings_feedback_sub', { email: FEEDBACK_EMAIL }))}</div>
+            </div>
+            <span style="color:var(--fub-ink-3);">›</span>
+          </a>
 
           <div class="setting" id="setting-row-seed" style="cursor:pointer;">
             <div class="ico">🌱</div>
@@ -2023,6 +2095,31 @@ function bindEvents(lang) {
       const text = buildSelfDigestText(categorize(appState.leads, Date.now()), lang, Date.now());
       window.open(buildWhatsAppUrl(phone, text), '_blank', 'noopener,noreferrer');
       showSnack(t(lang, 'snack_wa_opened'));
+      renderApp();
+    });
+  }
+
+  // Rating card (Play app only): rating hides it for good, "Later" snoozes 30 days.
+  const rateNow = root.querySelector('#btn-rate-now');
+  if (rateNow) {
+    rateNow.addEventListener('click', () => {
+      appState = updateSettings(appState, { nudges: { ...(appState.settings.nudges || {}), rate: 'done' } });
+      setTimeout(renderApp, 0);
+    });
+  }
+  const rateLater = root.querySelector('#btn-rate-later');
+  if (rateLater) {
+    rateLater.addEventListener('click', () => {
+      appState = updateSettings(appState, { nudges: { ...(appState.settings.nudges || {}), rateSnoozedAt: new Date().toISOString() } });
+      renderApp();
+    });
+  }
+
+  // What's new line: dismiss stores this build locally so it is shown once.
+  const whatsNewClose = root.querySelector('#btn-whats-new-dismiss');
+  if (whatsNewClose) {
+    whatsNewClose.addEventListener('click', () => {
+      appState = updateSettings(appState, { whatsNewSeen: WHATS_NEW_BUILD });
       renderApp();
     });
   }
@@ -2790,6 +2887,7 @@ function bindEvents(lang) {
         window.open(url, '_blank', 'noopener,noreferrer');
       }
       appState = logLeadEvent(appState, currentLead.id, 'contacted', 'Sent WhatsApp follow-up');
+      countFollowUpSent(currentLead.id);
       showSnack(t(lang, 'snack_wa_opened'));
       renderApp();
     });
@@ -2805,6 +2903,7 @@ function bindEvents(lang) {
         window.open(url, '_blank', 'noopener,noreferrer');
       }
       appState = logLeadEvent(appState, currentLead.id, 'contacted', 'Opened Instagram DM & copied follow-up');
+      countFollowUpSent(currentLead.id);
       showSnack(t(lang, 'snack_ig_opened'));
       renderApp();
     });
@@ -3190,7 +3289,9 @@ export async function initApp() {
   await loadDictionaries();
   appState = loadState();
   uiState.catchUp = computeCatchUpBanner(appState.leads, appState.settings, Date.now());
-  appState = updateSettings(appState, { lastOpenedAt: Date.now() });
+  // First run: nothing is "new" yet, so mark this build's what's-new line as seen.
+  appState = updateSettings(appState, { lastOpenedAt: Date.now(), ...(firstRunSettingsPatch(appState.settings) || {}) });
+  uiState.inPlayApp = detectPlayApp();
   uiState.screen = appState.settings.hasOnboarded ? 'today' : 'onboarding';
   // Web Share Target: Android shared a contact / profile link / text into the app.
   if (typeof window !== 'undefined' && hasSharePayload(window.location.search)) {
@@ -3218,6 +3319,10 @@ export async function initApp() {
   try {
     uiState.billingAvailable = await isPlayBillingAvailable();
     if (uiState.billingAvailable) {
+      if (!uiState.inPlayApp) {
+        uiState.inPlayApp = true; // Play Billing only answers inside the Play-installed app
+        renderApp();
+      }
       const [prices, plan] = await Promise.all([getProPrices(), activeProPlan()]);
       uiState.proPrices = prices;
       // Subscription entitlement only; reviewer access (settings.reviewerAccess) is never cleared here.

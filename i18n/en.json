@@ -310,5 +310,14 @@
   "reactivate_body": "{count} leads have been quiet for 30+ days. A festive hello often brings them back.",
   "reactivate_cta": "Reactivate {count} → tomorrow",
   "reactivate_confirm": "Set a follow-up for tomorrow 9 AM on {count} quiet leads? You still message each one yourself.",
-  "snack_reactivated": "{count} leads back on tomorrow's list"
+  "snack_reactivated": "{count} leads back on tomorrow's list",
+  "rate_card_title": "Rate Kal Pakka on Google Play",
+  "rate_card_body": "Stars and reviews help other sellers find Kal Pakka. It takes a minute.",
+  "rate_card_cta": "Rate on Google Play",
+  "rate_card_later": "Later",
+  "settings_feedback": "Send feedback",
+  "settings_feedback_sub": "E-mail {email}. The app version is added to the subject.",
+  "whats_new_label": "New",
+  "whats_new_text": "FollowUp Buddy is now Kal Pakka. Your leads and reminders are unchanged.",
+  "whats_new_dismiss": "Dismiss"
 }

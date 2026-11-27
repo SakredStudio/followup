@@ -27,11 +27,11 @@
     <a class="back" href="./">← Kal Pakka</a>
 
     <h1>Privacy Policy · प्राइवेसी पॉलिसी</h1>
-    <div class="meta">Kal Pakka by Sakred Studio · Effective 2026-10-25 (v3)</div>
+    <div class="meta">Kal Pakka by Sakred Studio · Effective 2026-11-26 (v4)</div>
 
     <div class="card">
-      <p><strong>Short version:</strong> everything you enter stays on your phone. Kal Pakka has no account, no analytics, and never sends a message on your behalf. The only optional server feature is the Pro encrypted cloud backup, which is off until you switch it on and can only ever see scrambled data.</p>
-      <p><strong>छोटा जवाब:</strong> आप जो भी लिखते हैं वह आपके फ़ोन पर ही रहता है। Kal Pakka का कोई अकाउंट नहीं, कोई ट्रैकिंग नहीं, और यह आपकी तरफ़ से कभी कोई मैसेज नहीं भेजता। सिर्फ़ Pro का एन्क्रिप्टेड क्लाउड बैकअप एक वैकल्पिक सर्वर फ़ीचर है — यह तब तक बंद रहता है जब तक आप चालू न करें, और सर्वर को सिर्फ़ गड़बड़ किया हुआ डेटा दिखता है।</p>
+      <p><strong>Short version:</strong> everything you enter stays on your phone. Kal Pakka has no account, sends only anonymous counts (see below), and never sends a message on your behalf. The only optional server feature is the Pro encrypted cloud backup, which is off until you switch it on and can only ever see scrambled data.</p>
+      <p><strong>छोटा जवाब:</strong> आप जो भी लिखते हैं वह आपके फ़ोन पर ही रहता है। Kal Pakka का कोई अकाउंट नहीं, सिर्फ़ गुमनाम गिनती जाती है (नीचे देखें), और यह आपकी तरफ़ से कभी कोई मैसेज नहीं भेजता। सिर्फ़ Pro का एन्क्रिप्टेड क्लाउड बैकअप एक वैकल्पिक सर्वर फ़ीचर है — यह तब तक बंद रहता है जब तक आप चालू न करें, और सर्वर को सिर्फ़ गड़बड़ किया हुआ डेटा दिखता है।</p>
     </div>
 
     <h2>What the app stores</h2>
@@ -50,6 +50,7 @@
       <li><strong>Share into the app.</strong> If you share a contact, profile link or text into Kal Pakka from another app, the app only reads what you shared to prefill a new lead. It never reads your contacts or chats.</li>
       <li><strong>"Send me today's list".</strong> Opens a WhatsApp chat with <em>your own</em> number and today's list pre-typed. You press Send.</li>
       <li><strong>Reminders.</strong> The daily "N leads today" notification is built on your phone (by the app or its service worker). No push server is involved.</li>
+      <li><strong>Anonymous counts.</strong> App name plus an event name (open, install, error, follow-up sent), nothing else. See <em>Anonymous counts</em> below.</li>
       <li><strong>Backups.</strong> Export creates a JSON (or, on Pro, CSV) file on your device. Where you keep or share that file is up to you.</li>
     </ul>
 
@@ -63,8 +64,9 @@
       <li><strong>Server.</strong> A Cloudflare Worker + D1 database operated by Sakred Studio; data cap 2 MB per vault; request rate limits per IP; no logs of vault contents.</li>
     </ul>
 
-    <h2>No tracking</h2>
-    <p>No analytics, no advertising SDKs, no cookies, no third-party fonts or scripts at runtime. The app works fully offline after the first load.</p>
+    <h2>Anonymous counts</h2>
+    <p>The app counts opens, installs, errors and how often a follow-up is sent, as daily totals by country. Each count carries only the app name and the event name. No names, phone numbers, device IDs or anything you type are sent, and counts are not tied to you or your phone. Counts from the sample leads are never sent.</p>
+    <p>No advertising, no cookies, no third-party fonts or scripts at runtime. The app works fully offline after the first load.</p>
 
     <h2>Your customers' data</h2>
     <p>The names and numbers you save belong to your customers. They stay on your phone only; the app never reads your contact list and never uploads anything. Please delete a lead if a customer asks you to.</p>
@@ -79,9 +81,9 @@
 
     <h2>हिंदी में</h2>
     <p><strong>ऐप क्या सेव करता है:</strong> आपकी लीड्स (नाम, WhatsApp नंबर या Instagram हैंडल, उन्हें क्या चाहिए, टैग, प्राथमिकता, स्टेटस, फ़ॉलो-अप की तारीखें, नोट्स), आपके कैटलॉग प्रोडक्ट और उनकी फ़ोटो (फ़ोन पर ही 800 px में छोटी करके), और आपकी सेटिंग्स (भाषा, थीम, नाम / हैंडल / नंबर, टेम्पलेट)। यह सब आपके फ़ोन के ब्राउज़र स्टोरेज में रहता है, कहीं अपलोड नहीं होता।</p>
-    <p><strong>फ़ोन से बाहर क्या जाता है:</strong> सिर्फ़ वह WhatsApp या Instagram मैसेज या प्रोडक्ट कार्ड जो आप खुद भेजते हैं। ऐप मैसेज तैयार करके चैट खोलता है; Send आप दबाते हैं।</p>
+    <p><strong>फ़ोन से बाहर क्या जाता है:</strong> सिर्फ़ वह WhatsApp या Instagram मैसेज या प्रोडक्ट कार्ड जो आप खुद भेजते हैं। ऐप मैसेज तैयार करके चैट खोलता है; Send आप दबाते हैं। इसके अलावा सिर्फ़ गुमनाम गिनती (नीचे देखें)।</p>
     <p><strong>क्लाउड बैकअप (Pro, वैकल्पिक):</strong> जब तक आप वॉल्ट न बनाएँ, कुछ अपलोड नहीं होता। बैकअप आपके फ़ोन पर आपके पासफ़्रेज़ से एन्क्रिप्ट होता है; सर्वर को सिर्फ़ गड़बड़ किया हुआ डेटा और एक रैंडम वॉल्ट कोड दिखता है — न आपकी लीड्स, न कोई अकाउंट। पासफ़्रेज़ भूल गए तो बैकअप वापस नहीं आ सकता। "दो की टीम" का मतलब है वही वॉल्ट कोड और पासफ़्रेज़ अपने सहायक को देना।</p>
-    <p><strong>कोई ट्रैकिंग नहीं:</strong> कोई एनालिटिक्स नहीं, कोई विज्ञापन नहीं, कोई कुकी नहीं।</p>
+    <p><!-- Hindi text below changed 2026-11-26: needs native review --><strong>गुमनाम गिनती:</strong> ऐप सिर्फ़ यह गिनता है कि ऐप कितनी बार खुला, इंस्टॉल हुआ, कोई गड़बड़ी हुई और कितने फ़ॉलो-अप भेजे गए, देश के हिसाब से रोज़ का कुल जोड़। कोई नाम, फ़ोन नंबर, डिवाइस ID या आपका लिखा कुछ भी नहीं भेजा जाता। कोई विज्ञापन नहीं, कोई कुकी नहीं, कोई थर्ड-पार्टी स्क्रिप्ट नहीं।</p>
     <p><strong>डेटा हटाना:</strong> सेटिंग्स → "सारा डेटा हटाएँ" से सब कुछ तुरंत मिट जाता है।</p>
     <p><strong>संपर्क:</strong> sakredfamily@gmail.com</p>
   </main>

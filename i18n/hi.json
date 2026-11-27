@@ -310,5 +310,14 @@
   "reactivate_body": "{count} लीड्स 30+ दिनों से चुप हैं। त्योहार की एक शुभकामना अक्सर उन्हें वापस लाती है।",
   "reactivate_cta": "{count} को फिर जगाएँ → कल",
   "reactivate_confirm": "{count} चुप लीड्स पर कल सुबह 9 बजे का फ़ॉलो-अप लगाएँ? मैसेज हर एक को आप ही करेंगे।",
-  "snack_reactivated": "{count} लीड्स कल की लिस्ट में वापस"
+  "snack_reactivated": "{count} लीड्स कल की लिस्ट में वापस",
+  "rate_card_title": "Google Play पर Kal Pakka को रेटिंग दें",
+  "rate_card_body": "आपके स्टार और रिव्यू से दूसरे सेलर्स को Kal Pakka ढूंढने में मदद मिलती है। बस एक मिनट लगेगा।",
+  "rate_card_cta": "Google Play पर रेटिंग दें",
+  "rate_card_later": "बाद में",
+  "settings_feedback": "सुझाव भेजें",
+  "settings_feedback_sub": "{email} पर ईमेल करें। ऐप का वर्शन विषय में जुड़ जाता है।",
+  "whats_new_label": "नया",
+  "whats_new_text": "FollowUp Buddy अब Kal Pakka है। आपकी लीड्स और रिमाइंडर वैसे ही हैं।",
+  "whats_new_dismiss": "हटाएं"
 }
