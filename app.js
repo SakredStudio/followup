@@ -1,6 +1,6 @@
 // Kal Pakka — Main Application Controller (P0–P5: Onboarding, Today, AddLeadSheet, LeadDetail, AllLeadsScreen, Settings, PWA)
 import { registerTranslations, t, normalizeLang, LANG_LABELS } from './lib/i18n.js';
-import { isPlayBillingAvailable, getProPrices, activeProPlan, buyPro, subscriptionPatch, MANAGE_SUBSCRIPTIONS_URL } from './lib/billing.js';
+import { isPlayBillingAvailable, getProPrices, activeProPlan, buyPro, acknowledgeOwned, subscriptionPatch, MANAGE_SUBSCRIPTIONS_URL } from './lib/billing.js';
 import { isReviewerCode } from './lib/reviewer.js';
 import { rateNudgeDue, whatsNewDue, firstRunSettingsPatch, WHATS_NEW_BUILD, isSampleLeadId } from './lib/nudges.js';
 import { feedbackMailto, FEEDBACK_EMAIL } from './lib/version.js';
@@ -3246,6 +3246,7 @@ function bindEvents(lang) {
       renderApp();
       const plan = await activeProPlan();
       if (plan) {
+        acknowledgeOwned().catch(() => 0);
         appState = updateSettings(appState, { isPro: true, proPlan: plan });
         uiState.billingNotice = '';
       } else {
@@ -3335,6 +3336,9 @@ export async function initApp() {
   } catch {
     /* billing is optional */
   }
+  // Confirm any subscription Google has not been told about yet (else Google refunds it after 3 days).
+  // Off the Play app there is no billing service and this does nothing.
+  acknowledgeOwned().catch(() => 0);
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
     try {
       swRegistration = await navigator.serviceWorker.register('./sw.js');
