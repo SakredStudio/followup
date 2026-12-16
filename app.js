@@ -1,6 +1,6 @@
 // Kal Pakka — Main Application Controller (P0–P5: Onboarding, Today, AddLeadSheet, LeadDetail, AllLeadsScreen, Settings, PWA)
 import { registerTranslations, t, normalizeLang, LANG_LABELS } from './lib/i18n.js';
-import { isPlayBillingAvailable, getProPrices, activeProPlan, buyPro, acknowledgeOwned, subscriptionPatch, MANAGE_SUBSCRIPTIONS_URL } from './lib/billing.js';
+import { isPlayBillingAvailable, getProPrices, activeProPlan, ownedProProof, buyPro, acknowledgeOwned, subscriptionPatch, MANAGE_SUBSCRIPTIONS_URL } from './lib/billing.js';
 import { isReviewerCode } from './lib/reviewer.js';
 import { rateNudgeDue, whatsNewDue, firstRunSettingsPatch, WHATS_NEW_BUILD, isSampleLeadId } from './lib/nudges.js';
 import { feedbackMailto, FEEDBACK_EMAIL } from './lib/version.js';
@@ -16,6 +16,7 @@ import {
   canAddTag,
   addTag,
   createLead,
+  requestPersistentStorage,
   updateLeadStatus,
   rescheduleFollowUp,
   logLeadEvent,
@@ -56,7 +57,7 @@ import {
   canvasToPngBlob
 } from './lib/catalogue.js';
 import { importPhoto, getPhoto, deletePhoto, clearPhotos } from './lib/photos.js';
-import { mergeStates, lastTouchedBy } from './lib/merge.js';
+import { mergeStates, remoteHasNews, lastTouchedBy } from './lib/merge.js';
 import {
 
   AUTO_SYNC_DEBOUNCE_MS,
@@ -67,16 +68,17 @@ import {
   deriveKey,
   exportKeyB64,
   importKeyB64,
-  encryptJson,
   decryptJson,
   pushVault,
   pullVault,
-  deleteVault,
-  resolveConflict,
+  deleteVaultConfirmed,
+  buildPush,
+  syncVault,
   stateUpdatedAt,
   randomBytes,
   bytesToBase64,
   base64ToBytes
+  SEND_PROOF
 } from './lib/cloud.js';
 import { MAX_TEMPLATES, buildMessageForLead, resolveTemplate, saveTemplate, deleteTemplate, assignTagTemplate } from './lib/templates.js';
 import {
@@ -1085,25 +1087,23 @@ async function sendProductCard(lead, product, lang) {
   showSnack(t(lang, shared ? 'snack_card_shared' : 'snack_card_downloaded'));
 }
 
-/** Merge a decrypted remote state into this phone: union of leads/events, newest lead wins. */
+/**
+ * Merge a decrypted remote state into this phone: union of leads/events, newest lead wins.
+ * Throws when the cloud copy cannot be read, so the caller does not push over it.
+ */
 function applyRemoteState(remoteState) {
-  let remote;
-  try {
-    remote = migrate(remoteState);
-  } catch {
-    return;
-  }
-  appState = saveState(mergeStates(appState, remote));
+  appState = saveState(mergeStates(appState, migrate(remoteState)));
 }
 
-async function cloudPush(key) {
+/** Upload this phone's copy. `remote` is the cloud copy it was merged from (null for a new vault). */
+async function cloudPush(key, remote = null) {
   const cloud = appState.settings.cloud;
-  const payload = await encryptJson(backupPayload(appState), { key, salt: cloud.salt, updatedAt: stateUpdatedAt(appState) || Date.now() });
-  await pushVault(cloud.vaultId, payload);
+  const proof = SEND_PROOF ? await ownedProProof() : null; // proof of purchase for the backup server (lib/cloud.js SEND_PROOF)
+  await pushVault(cloud.vaultId, await buildPush(backupPayload(appState), remote, { key, salt: cloud.salt, proof }));
   appState = updateSettings(appState, { cloud: { ...cloud, lastSyncAt: Date.now() } });
 }
 
-/** Full sync: pull, merge if the cloud copy is newer (with confirm unless silent), then push. */
+/** Full sync: pull, always merge the cloud copy (asks first on "Sync now" when it has news), then push. */
 async function cloudSync({ silent = false, lang } = {}) {
   const cloud = appState.settings.cloud;
   if (!isCloudConfigured() || !cloud.vaultId || !cloud.keyB64 || cloudBusy) return;
@@ -1111,15 +1111,20 @@ async function cloudSync({ silent = false, lang } = {}) {
   const L = lang || appState.settings.language;
   try {
     const key = await importKeyB64(cloud.keyB64);
-    const remote = await pullVault(cloud.vaultId);
-    if (remote && resolveConflict(cloud.lastSyncAt, remote.updatedAt) === 'remote') {
-      const remoteState = await decryptJson(remote, { key });
-      if (silent || window.confirm(t(L, 'cloud_conflict_confirm'))) {
-        applyRemoteState(remoteState);
-      }
+    const done = await syncVault({
+      vaultId: cloud.vaultId,
+      key,
+      salt: cloud.salt,
+      proof: SEND_PROOF ? await ownedProProof() : null,
+      getState: () => backupPayload(appState),
+      mergeRemote: applyRemoteState,
+      // Cancel stops the sync: nothing is merged and nothing is uploaded over the cloud copy.
+      confirmMerge: silent ? null : (remoteState) => !remoteHasNews(appState, remoteState) || window.confirm(t(L, 'cloud_conflict_confirm'))
+    });
+    if (done === 'synced') {
+      appState = updateSettings(appState, { cloud: { ...appState.settings.cloud, lastSyncAt: Date.now() } });
+      if (!silent) showSnack(t(L, 'snack_cloud_synced'));
     }
-    await cloudPush(key);
-    if (!silent) showSnack(t(L, 'snack_cloud_synced'));
   } catch (err) {
     const code = err && err.code;
     uiState.cloudStatus = t(L, code === 'DECRYPT_FAILED' ? 'snack_cloud_wrong_pass' : code === 'TOO_LARGE' ? 'snack_cloud_too_large' : 'snack_cloud_failed');
@@ -2417,7 +2422,7 @@ function bindEvents(lang) {
             });
             applyRemoteState(remoteState);
             cloudBusy = false;
-            await cloudPush(key);
+            await cloudPush(key, remote);
             uiState.cloudMode = null;
             uiState.cloudStatus = '';
             showSnack(t(lang, 'snack_cloud_restored'));
@@ -2460,10 +2465,10 @@ function bindEvents(lang) {
   if (cloudDelete) {
     cloudDelete.addEventListener('click', async () => {
       if (!window.confirm(t(lang, 'cloud_delete_remote_confirm'))) return;
-      try {
-        await deleteVault(appState.settings.cloud.vaultId);
-      } catch {
-        /* ignore */
+      if (!(await deleteVaultConfirmed(appState.settings.cloud.vaultId))) {
+        // Keep the vault code: without it this phone could never delete the cloud copy.
+        showSnack(t(lang, 'snack_cloud_delete_failed'));
+        return renderApp();
       }
       appState = updateSettings(appState, { cloud: { vaultId: null, salt: null, keyB64: null, autoSync: false, lastSyncAt: 0 } });
       renderApp();
@@ -2775,7 +2780,10 @@ function bindEvents(lang) {
       if (!file) return;
       try {
         const text = await file.text();
-        appState = importBackupJson(text);
+        // Asks first when this phone already has leads; Cancel leaves everything as it was.
+        const restored = importBackupJson(text, globalThis.localStorage, (have, incoming) => window.confirm(t(lang, 'restore_confirm', { have, incoming })));
+        if (!restored) return renderApp();
+        appState = restored;
         uiState.backupSheetOpen = false;
         showSnack(t(lang, 'snack_backup_restored'));
         renderApp();
@@ -3204,6 +3212,7 @@ function bindEvents(lang) {
           tags: uiState.draftTags,
           priority: uiState.draftPriority
         });
+        requestPersistentStorage(); // the seller now has data worth keeping; never throws
         uiState.addSheetOpen = false;
         showSnack(t(lang, 'snack_lead_saved', { days: uiState.draftFollowUpDays }));
         renderApp();
@@ -3211,6 +3220,9 @@ function bindEvents(lang) {
         if (err && (err.code === 'PRO_LIMIT_REACHED' || err.code === 'PRO_PRIORITY_LIMIT')) {
           uiState.addSheetOpen = false;
           uiState.proSheetOpen = true;
+          renderApp();
+        } else {
+          showSnack(t(lang, 'snack_save_failed')); // for example the browser's storage for this app is full
           renderApp();
         }
       }

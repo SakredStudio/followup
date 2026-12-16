@@ -75,6 +75,7 @@ function fakeD1() {
         bind(...args) {
           return {
             async first() {
+              if (sql.includes('rate_limits')) return { count: 1 }; // write limits (D1) are tested in vault-guard.test.mjs
               if (sql.startsWith('SELECT')) {
                 const r = rows.get(args[0]);
                 return r ? { blob: r.blob, updated_at: r.updated_at } : null;
@@ -101,7 +102,8 @@ test('cloud worker: PUT/GET/DELETE with a fake D1, CORS, cap, conflict, rate lim
   const store = new Map();
   const opts = { store };
   const hdr = { Origin: 'https://sakredstudio.github.io', 'CF-Connecting-IP': '1.2.3.4' };
-  const enc = await encryptJson({ hello: 'world' }, { passphrase: 'p', updatedAt: 100 });
+  const proof = { sku: 'fub_pro_yearly', token: 'made-up-purchase-token-0123456789' }; // uploads need a proof of purchase
+  const enc = { ...(await encryptJson({ hello: 'world' }, { passphrase: 'p', updatedAt: 100 })), proof };
 
   // preflight
   const pre = await handleRequest(new Request(`${base}/v1/vault/${id}`, { method: 'OPTIONS', headers: hdr }), env, opts);
@@ -126,10 +128,10 @@ test('cloud worker: PUT/GET/DELETE with a fake D1, CORS, cap, conflict, rate lim
   assert.deepEqual(await decryptJson(got, { passphrase: 'p' }), { hello: 'world' });
 
   // Older PUT is rejected (newer wins), newer accepted
-  const older = await encryptJson({ hello: 'old' }, { passphrase: 'p', updatedAt: 50 });
+  const older = { ...(await encryptJson({ hello: 'old' }, { passphrase: 'p', updatedAt: 50 })), proof };
   const conflict = await fetchFn(`${base}/v1/vault/${id}`, { method: 'PUT', body: JSON.stringify(older) });
   assert.equal(conflict.status, 409);
-  const newer = await encryptJson({ hello: 'new' }, { passphrase: 'p', updatedAt: 200 });
+  const newer = { ...(await encryptJson({ hello: 'new' }, { passphrase: 'p', updatedAt: 200 })), proof };
   assert.equal((await pushVault(id, newer, { base, fetchFn })).updatedAt, 200);
 
   // 2 MB cap
