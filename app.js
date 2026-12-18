@@ -77,7 +77,7 @@ import {
   stateUpdatedAt,
   randomBytes,
   bytesToBase64,
-  base64ToBytes
+  base64ToBytes,
   SEND_PROOF
 } from './lib/cloud.js';
 import { MAX_TEMPLATES, buildMessageForLead, resolveTemplate, saveTemplate, deleteTemplate, assignTagTemplate } from './lib/templates.js';
