@@ -2,6 +2,7 @@
 import { registerTranslations, t, normalizeLang, LANG_LABELS } from './lib/i18n.js';
 import { isPlayBillingAvailable, getProPrices, activeProPlan, ownedProProof, buyPro, acknowledgeOwned, subscriptionPatch, MANAGE_SUBSCRIPTIONS_URL } from './lib/billing.js';
 import { isReviewerCode } from './lib/reviewer.js';
+import { proCheckOnFront, proCheckSwitchedOn } from './lib/pro-gate.js';
 import { rateNudgeDue, whatsNewDue, firstRunSettingsPatch, WHATS_NEW_BUILD, isSampleLeadId } from './lib/nudges.js';
 import { feedbackMailto, FEEDBACK_EMAIL } from './lib/version.js';
 
@@ -9,6 +10,8 @@ const PLAY_LISTING_URL = 'https://play.google.com/store/apps/details?id=com.sakr
 import { initials, avatarColor, relTime, relPastTime, shortDate, formatHeaderDate, inr as formatINR } from './lib/format.js';
 import {
   loadState,
+  loadFailure,
+  startEmptyAfterLoadFailure,
   updateSettings,
   clearAllData,
   getActiveLeadCount,
@@ -17,6 +20,8 @@ import {
   addTag,
   createLead,
   requestPersistentStorage,
+  onSaveFailed,
+  isStorageFull,
   updateLeadStatus,
   rescheduleFollowUp,
   logLeadEvent,
@@ -30,6 +35,8 @@ import {
   exportLeadsCsv,
   seedSampleLeads,
   hasPro,
+  isDoNotContact,
+  setDoNotContact,
   FREE_ACTIVE_LEAD_LIMIT
 } from './lib/store.js';
 import { categorize, filterLeads, computeCatchUpBanner, startOfDay } from './lib/categorize.js';
@@ -74,6 +81,8 @@ import {
   deleteVaultConfirmed,
   buildPush,
   syncVault,
+  cloudAfterSync,
+  syncWarningDue,
   stateUpdatedAt,
   randomBytes,
   bytesToBase64,
@@ -101,6 +110,8 @@ let cancelReminder = null;
 let swRegistration = null;
 let cloudTimer = null;
 let cloudBusy = false;
+let cloudPaused = false; // true while "Delete all data" deletes the cloud copy: no sync may upload the list again
+let cloudRun = Promise.resolve(); // the sync in progress, so "Delete all data" can wait for it
 let uiState = {
   tab: 'today', // 'today' | 'all' | 'settings'
   screen: 'today', // 'onboarding' | 'today' | 'detail' | 'all' | 'settings'
@@ -108,11 +119,13 @@ let uiState = {
   onbStep: 0,
   selectedLeadId: null,
   addSheetOpen: false,
+  sharedDraftWaiting: false, // a lead was shared in while the saved list could not be read (openSharedDraft)
   proSheetOpen: false,
   billingAvailable: false,
   inPlayApp: false, // running inside the Play-installed app (TWA), not a browser tab
   billingBusy: false,
   billingNotice: '',
+  proCheckVerdict: 'as-is', // where the shared Pro check stands ('grace' shows one quiet line); see syncProCheck
   proPrices: { monthly: '₹149', yearly: '₹999' },
   rescheduleSheetOpen: false,
   convertedSheetOpen: false,
@@ -212,14 +225,24 @@ function countFollowUpSent(leadId) {
   }
 }
 
-function showSnack(msg) {
+function showSnack(msg, ms = 2200) {
   if (snackTimer) clearTimeout(snackTimer);
   uiState.snackMessage = msg;
   snackTimer = setTimeout(() => {
     uiState.snackMessage = null;
     renderApp();
-  }, 2200);
+  }, ms);
 }
+
+// Every save that could not be written is said on screen, whichever button it came from (followup B3).
+// A moment later, so it is shown after, and in place of, any other message the failed action sets.
+onSaveFailed((err) => {
+  setTimeout(() => {
+    if (!appState) return;
+    showSnack(t(appState.settings.language, isStorageFull(err) ? 'snack_storage_full' : 'snack_save_failed'), 6000);
+    renderApp();
+  }, 0);
+});
 
 function triggerFileDownload(filename, content, mimeType) {
   if (typeof document === 'undefined') return;
@@ -425,6 +448,7 @@ export function renderLeadRow(lead, { showFollowUp = true, now = Date.now(), lan
         <div class="lead-meta">
           ${renderChannelChip(lead.source, lang)}
           ${lead.priority ? '<span style="color:var(--fub-marigold); font-size:13px;" aria-label="Priority">★</span>' : ''}
+          ${isDoNotContact(lead) ? `<span class="chip" style="color:#8A2C1F;">🚫 ${escapeHtml(t(lang, 'chip_dnc'))}</span>` : ''}
         </div>
         <div class="lead-notes">${escapeHtml(lead.interest)}</div>
         ${(() => {
@@ -554,6 +578,14 @@ function renderTodayScreen(lang) {
           catchUp
             ? `<div style="background:var(--fub-marigold-soft); color:#5e3d02; border-radius:12px; padding:10px 14px; margin-bottom:10px; font-size:13px; font-weight:600;">
                  ⚠ ${escapeHtml(t(lang, 'today_catchup_banner', { days: catchUp.missedDays }))}
+               </div>`
+            : ''
+        }
+
+        ${
+          syncWarningDue(appState.settings.cloud, now)
+            ? `<div id="today-sync-warning" style="background:var(--fub-marigold-soft); color:#5e3d02; border-radius:12px; padding:10px 14px; margin-bottom:10px; font-size:13px; font-weight:600;">
+                 ⚠ ${escapeHtml(t(lang, 'today_sync_warning'))}
                </div>`
             : ''
         }
@@ -1087,6 +1119,12 @@ async function sendProductCard(lead, product, lang) {
   showSnack(t(lang, shared ? 'snack_card_shared' : 'snack_card_downloaded'));
 }
 
+/** The send buttons ask first when the lead is marked "Do not contact" (followup C4). True: go ahead. */
+function okToContact(lead, lang) {
+  if (!isDoNotContact(lead)) return true;
+  return window.confirm(t(lang, 'dnc_send_confirm', { name: lead.name }));
+}
+
 /**
  * Merge a decrypted remote state into this phone: union of leads/events, newest lead wins.
  * Throws when the cloud copy cannot be read, so the caller does not push over it.
@@ -1100,11 +1138,20 @@ async function cloudPush(key, remote = null) {
   const cloud = appState.settings.cloud;
   const proof = SEND_PROOF ? await ownedProProof() : null; // proof of purchase for the backup server (lib/cloud.js SEND_PROOF)
   await pushVault(cloud.vaultId, await buildPush(backupPayload(appState), remote, { key, salt: cloud.salt, proof }));
-  appState = updateSettings(appState, { cloud: { ...cloud, lastSyncAt: Date.now() } });
+  appState = updateSettings(appState, { cloud: cloudAfterSync(cloud, true) });
+}
+
+/** Full sync, unless "Delete all data" is deleting the cloud copy. Remembers the run so that one can wait for it. */
+function cloudSync(opts) {
+  if (cloudPaused) return Promise.resolve();
+  const wasBusy = cloudBusy;
+  const run = cloudSyncOnce(opts);
+  if (!wasBusy && cloudBusy) cloudRun = run.catch(() => {});
+  return run;
 }
 
 /** Full sync: pull, always merge the cloud copy (asks first on "Sync now" when it has news), then push. */
-async function cloudSync({ silent = false, lang } = {}) {
+async function cloudSyncOnce({ silent = false, lang } = {}) {
   const cloud = appState.settings.cloud;
   if (!isCloudConfigured() || !cloud.vaultId || !cloud.keyB64 || cloudBusy) return;
   cloudBusy = true;
@@ -1122,13 +1169,20 @@ async function cloudSync({ silent = false, lang } = {}) {
       confirmMerge: silent ? null : (remoteState) => !remoteHasNews(appState, remoteState) || window.confirm(t(L, 'cloud_conflict_confirm'))
     });
     if (done === 'synced') {
-      appState = updateSettings(appState, { cloud: { ...appState.settings.cloud, lastSyncAt: Date.now() } });
+      appState = updateSettings(appState, { cloud: cloudAfterSync(appState.settings.cloud, true) });
+      uiState.cloudStatus = '';
       if (!silent) showSnack(t(L, 'snack_cloud_synced'));
     }
   } catch (err) {
     const code = err && err.code;
     uiState.cloudStatus = t(L, code === 'DECRYPT_FAILED' ? 'snack_cloud_wrong_pass' : code === 'TOO_LARGE' ? 'snack_cloud_too_large' : 'snack_cloud_failed');
     if (!silent) showSnack(uiState.cloudStatus);
+    try {
+      // Count the failure: when sync keeps failing, Today says so (lib/cloud.js syncWarningDue).
+      appState = updateSettings(appState, { cloud: cloudAfterSync(appState.settings.cloud, false) });
+    } catch {
+      /* the count could not be saved; a failed save is said on screen by itself */
+    }
   }
   cloudBusy = false;
   renderApp();
@@ -1296,6 +1350,7 @@ function renderSettingsScreen(lang) {
       </div>
 
       <div class="fub-content">
+        ${uiState.proCheckVerdict === 'grace' && hasPro(s) ? `<p style="font-size:12px; opacity:.7; margin:0 0 12px;">${escapeHtml(t(lang, 'pro_check_grace'))}</p>` : ''}
         ${
           !hasPro(s)
             ? `<div class="pro-card" style="margin-bottom:18px;">
@@ -1417,15 +1472,6 @@ function renderSettingsScreen(lang) {
             </div>
           </div>
 
-          <div class="setting">
-            <div class="ico">✨</div>
-            <div class="text">
-              <div class="t">${escapeHtml(t(lang, 'settings_morning_summary'))}</div>
-              <div class="s">${escapeHtml(t(lang, 'settings_morning_summary_sub'))}</div>
-            </div>
-            <button type="button" id="btn-toggle-morning" aria-label="${escapeHtml(t(lang, 'settings_morning_summary'))}" aria-pressed="${s.morningSummary ? 'true' : 'false'}"
-              class="tog ${s.morningSummary ? 'on' : ''}" style="border:none;"></button>
-          </div>
         </div>
 
         <div style="font-size:12px; font-weight:700; color:var(--fub-ink-3); text-transform:uppercase; letter-spacing:.08em; margin:4px 4px 8px;">
@@ -1506,6 +1552,26 @@ function renderSettingsScreen(lang) {
         <div style="font-size:11px; color:var(--fub-ink-4); text-align:center; margin:16px 0; font-weight:500;">
           ${escapeHtml(t(lang, 'settings_footer'))} · <a href="./privacy.html" style="color:var(--fub-ink-3);">${escapeHtml(t(lang, 'privacy_link'))}</a>
         </div>
+      </div>
+    </div>
+  `;
+}
+
+// "Delete all data" on a phone that has a cloud copy (settings.cloud.vaultId): delete that first, or keep it.
+function renderClearSheet(lang) {
+  const busy = uiState.clearBusy ? 'disabled' : '';
+  return `
+    <div class="scrim" id="sheet-scrim"></div>
+    <div class="sheet" id="sheet-clear">
+      <div class="grab"></div>
+      <h2 style="margin:0 0 12px; font-size:18px; font-weight:800;">${escapeHtml(t(lang, 'settings_clear_data'))}</h2>
+      <p style="margin:0 0 12px; font-size:14px;">${escapeHtml(t(lang, 'clear_cloud_body'))}</p>
+      ${uiState.clearError ? `<p id="clear-cloud-error" style="margin:0 0 12px; font-size:13px; font-weight:700; color:#8A2C1F;">⚠ ${escapeHtml(uiState.clearError)}</p>` : ''}
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <button type="button" class="btn danger block" id="btn-clear-cloud-and-phone" ${busy}>${escapeHtml(t(lang, 'clear_cloud_both'))}</button>
+        <button type="button" class="btn ghost block" id="btn-clear-phone-only" ${busy}>${escapeHtml(t(lang, 'clear_cloud_phone_only'))}</button>
+        <div style="font-size:12px; color:var(--fub-ink-3); margin-top:-4px;">${escapeHtml(t(lang, 'clear_cloud_phone_only_note'))}</div>
+        <button type="button" class="btn flat block" id="btn-clear-cancel" ${busy}>${escapeHtml(t(lang, 'btn_cancel'))}</button>
       </div>
     </div>
   `;
@@ -1600,6 +1666,7 @@ function renderLeadDetailScreen(lang) {
                 ${renderStatusPill(lead.status, lang)}
                 ${renderStagePill(deriveStage(lead, appState.events), lang)}
                 ${lead.priority ? `<span class="chip warn">★ ${escapeHtml(t(lang, 'chip_priority'))}</span>` : ''}
+                ${isDoNotContact(lead) ? `<span class="chip" id="detail-dnc-chip" style="color:#8A2C1F;">🚫 ${escapeHtml(t(lang, 'chip_dnc'))}</span>` : ''}
                 ${lead.convertedValue ? `<span class="chip tag">${escapeHtml(formatINR(lead.convertedValue))}</span>` : ''}
               </div>
             </div>
@@ -1626,6 +1693,10 @@ function renderLeadDetailScreen(lang) {
           <button type="button" class="btn ghost block sm" id="btn-send-product-card" style="margin-top:10px;">
             🛍️ ${escapeHtml(t(lang, 'card_send_btn'))}
           </button>
+          <button type="button" class="btn flat block sm" id="btn-detail-dnc" aria-pressed="${isDoNotContact(lead) ? 'true' : 'false'}" style="margin-top:8px;">
+            🚫 ${escapeHtml(t(lang, isDoNotContact(lead) ? 'dnc_unmark' : 'dnc_mark'))}
+          </button>
+          <div style="font-size:12px; color:var(--fub-ink-3); margin-top:4px;">${escapeHtml(t(lang, 'dnc_mark_sub'))}</div>
           ${(() => {
             const r = resolveTemplate(lead, appState.settings);
             const tp = r.via === 'tag' ? (appState.settings.templates || []).find((x) => x.id === r.templateId) : null;
@@ -1905,13 +1976,17 @@ function renderProUpsellSheet(lang) {
   const reviewer = appState.settings.reviewerAccess
     ? `<p style="font-size:12px; margin:10px 0 0;">${escapeHtml(t(lang, 'reviewer_unlocked'))}</p>`
     : `<button type="button" class="reviewer-link" data-reviewer-code ${busy}>${escapeHtml(t(lang, 'reviewer_code_link'))}</button>`;
+  // The shared Pro check is holding the subscription's Pro back (settings.proHold): say so, and offer Restore.
+  const held = appState.settings.isPro && appState.settings.proHold;
+  const holdNote = held ? `<p style="font-size:13px; margin:0 0 10px;">${escapeHtml(t(lang, 'pro_check_hold'))}</p>` : '';
   let body;
-  if (appState.settings.isPro) {
+  if (appState.settings.isPro && !held) {
     body = `
       <p>${escapeHtml(t(lang, 'pro_active'))}</p>
       <a class="btn sm ghost" style="color:#fff; border-color:rgba(255,255,255,.35); display:inline-flex;" href="${MANAGE_SUBSCRIPTIONS_URL}" target="_blank" rel="noopener">${escapeHtml(t(lang, 'pro_manage'))}</a>`;
   } else if (uiState.billingAvailable) {
     body = `
+      ${holdNote}
       <div style="display:flex; flex-direction:column; gap:8px;">
         <button type="button" id="btn-buy-pro-monthly" class="btn sm" ${busy}>✨ ${escapeHtml(t(lang, 'pro_plan_monthly', { price: uiState.proPrices.monthly }))}</button>
         <button type="button" id="btn-buy-pro-yearly" class="btn sm" ${busy}>⭐ ${escapeHtml(t(lang, 'pro_plan_yearly', { price: uiState.proPrices.yearly }))}</button>
@@ -1919,7 +1994,7 @@ function renderProUpsellSheet(lang) {
       </div>
       <p style="font-size:12px; opacity:.85; margin:10px 0 0;">${escapeHtml(t(lang, 'pro_renew_note'))}</p>`;
   } else {
-    body = `<p>${escapeHtml(t(lang, 'pro_unavailable'))}</p>`;
+    body = `${holdNote}<p>${escapeHtml(t(lang, 'pro_unavailable'))}</p>`;
   }
   return `
     <div class="scrim" id="sheet-scrim"></div>
@@ -1938,6 +2013,31 @@ function renderProUpsellSheet(lang) {
         ${appState.settings.isPro ? '' : `<div>${reviewer}</div>`}
       </div>
     </div>
+  `;
+}
+
+// Shown in place of every other screen while the saved list cannot be read (lib/store.js loadFailure):
+// never an empty list, and nothing is saved until the seller has chosen what to do.
+function renderLoadFailedScreen(lang) {
+  return `
+    <div class="fub" data-screen="load-failed">
+      <div class="fub-content">
+        <div class="empty">
+          <div style="font-size:56px;">⚠️</div>
+          <h3>${escapeHtml(t(lang, 'load_failed_title'))}</h3>
+          <p>${escapeHtml(t(lang, 'load_failed_body'))}</p>
+          <div style="display:flex; flex-direction:column; gap:10px; margin-top:14px;">
+            <button type="button" class="btn primary block" id="btn-load-failed-save">${escapeHtml(t(lang, 'load_failed_save_file'))}</button>
+            <label class="btn ghost block" style="cursor:pointer; margin:0;">
+              ${escapeHtml(t(lang, 'backup_restore_json'))}
+              <input type="file" id="input-import-json" accept="application/json,.json" style="display:none;" />
+            </label>
+            <button type="button" class="btn flat block" id="btn-load-failed-empty">${escapeHtml(t(lang, 'load_failed_start_empty'))}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    ${uiState.snackMessage ? `<div class="snack">${escapeHtml(uiState.snackMessage)}</div>` : ''}
   `;
 }
 
@@ -1972,8 +2072,13 @@ export function renderApp() {
 
   const lang = appState.settings.language;
 
+  if (loadFailure()) {
+    root.innerHTML = renderLoadFailedScreen(lang);
+    return bindEvents(lang);
+  }
   if (!appState.settings.hasOnboarded && uiState.screen === 'onboarding') {
-    root.innerHTML = renderOnboardingScreen(lang);
+    // The intro shows messages too (a save that failed must be said here as well).
+    root.innerHTML = `${renderOnboardingScreen(lang)}${uiState.snackMessage ? `<div class="snack">${escapeHtml(uiState.snackMessage)}</div>` : ''}`;
     bindEvents(lang);
     return;
   }
@@ -2003,6 +2108,7 @@ export function renderApp() {
     ${mainScreenHtml}
     ${uiState.addSheetOpen ? renderAddLeadSheet(lang) : ''}
     ${uiState.proSheetOpen ? renderProUpsellSheet(lang) : ''}
+    ${uiState.clearSheetOpen ? renderClearSheet(lang) : ''}
     ${uiState.rescheduleSheetOpen ? renderRescheduleSheet(lang) : ''}
     ${uiState.convertedSheetOpen ? renderConvertedSheet(lang) : ''}
     ${uiState.backupSheetOpen ? renderBackupSheet(lang) : ''}
@@ -2215,8 +2321,8 @@ function bindEvents(lang) {
         const blob = await getPhoto(id);
         if (blob) uiState.photoUrls[id] = URL.createObjectURL(blob);
         uiState.productDraft.photoId = id;
-      } catch {
-        showSnack(t(lang, 'snack_photo_failed'));
+      } catch (err) {
+        showSnack(t(lang, isStorageFull(err) ? 'snack_storage_full' : 'snack_photo_failed'));
       }
       uiState.cardBusy = false;
       renderApp();
@@ -2249,6 +2355,8 @@ function bindEvents(lang) {
   const openPickerBtn = root.querySelector('#btn-send-product-card');
   if (openPickerBtn) {
     openPickerBtn.addEventListener('click', () => {
+      const lead = appState.leads.find((l) => l.id === uiState.selectedLeadId);
+      if (!okToContact(lead, lang)) return;
       uiState.productPickerOpen = true;
       renderApp();
     });
@@ -2709,16 +2817,6 @@ function bindEvents(lang) {
     }
   }
 
-  const togMorn = root.querySelector('#btn-toggle-morning');
-  if (togMorn) {
-    togMorn.addEventListener('click', () => {
-      appState = updateSettings(appState, {
-        morningSummary: !appState.settings.morningSummary
-      });
-      renderApp();
-    });
-  }
-
   root.querySelectorAll('.lang-seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       appState = updateSettings(appState, { language: normalizeLang(btn.getAttribute('data-lang')) });
@@ -2773,6 +2871,25 @@ function bindEvents(lang) {
     });
   }
 
+  const loadFailedSave = root.querySelector('#btn-load-failed-save');
+  if (loadFailedSave) {
+    loadFailedSave.addEventListener('click', () => {
+      const failed = loadFailure();
+      if (failed) triggerFileDownload('kal-pakka-unreadable-data.txt', failed.raw, 'text/plain');
+    });
+  }
+  const loadFailedEmpty = root.querySelector('#btn-load-failed-empty');
+  if (loadFailedEmpty) {
+    loadFailedEmpty.addEventListener('click', () => {
+      if (!window.confirm(t(lang, 'load_failed_start_empty_confirm'))) return;
+      const fresh = startEmptyAfterLoadFailure(); // null when no copy of the old data could be kept
+      if (fresh) {
+        appState = updateSettings(fresh, { language: lang });
+        if (uiState.sharedDraftWaiting) openSharedDraft(); // a lead shared in while the message was up
+      } else showSnack(t(lang, 'load_failed_no_room'));
+      renderApp();
+    });
+  }
   const importJsonIn = root.querySelector('#input-import-json');
   if (importJsonIn) {
     importJsonIn.addEventListener('change', async (e) => {
@@ -2786,9 +2903,10 @@ function bindEvents(lang) {
         appState = restored;
         uiState.backupSheetOpen = false;
         showSnack(t(lang, 'snack_backup_restored'));
+        if (uiState.sharedDraftWaiting) openSharedDraft(); // a lead shared in while the load-failed message was up
         renderApp();
-      } catch (_) {
-        showSnack(t(lang, 'snack_backup_invalid'));
+      } catch (err) {
+        showSnack(t(lang, err && err.code === 'COPY_NOT_KEPT' ? 'load_failed_no_room' : 'snack_backup_invalid'));
         renderApp();
       }
     });
@@ -2833,18 +2951,81 @@ function bindEvents(lang) {
     });
   }
 
+  const wipePhone = () => {
+    if (cloudTimer) clearTimeout(cloudTimer);
+    cloudTimer = null;
+    appState = clearAllData();
+    clearPhotos();
+    uiState.photoUrls = {};
+    uiState.clearSheetOpen = false;
+    uiState.clearError = '';
+    uiState.tab = 'today';
+    uiState.screen = 'onboarding';
+    uiState.onbStep = 0;
+    uiState.catchUp = null;
+    showSnack(t(lang, 'snack_data_cleared'));
+    renderApp();
+  };
   const rowClear = root.querySelector('#setting-row-clear');
   if (rowClear) {
     rowClear.addEventListener('click', () => {
+      // With a cloud copy, the seller chooses on a sheet whether to delete it first (followup B8).
+      if (appState.settings.cloud && appState.settings.cloud.vaultId) {
+        uiState.clearSheetOpen = true;
+        uiState.clearError = '';
+        return renderApp();
+      }
       if (!window.confirm(t(lang, 'clear_data_confirm'))) return;
-      appState = clearAllData();
-      clearPhotos();
-      uiState.photoUrls = {};
-      uiState.tab = 'today';
-      uiState.screen = 'onboarding';
-      uiState.onbStep = 0;
-      uiState.catchUp = null;
-      showSnack(t(lang, 'snack_data_cleared'));
+      wipePhone();
+    });
+  }
+  const clearBoth = root.querySelector('#btn-clear-cloud-and-phone');
+  if (clearBoth) {
+    clearBoth.addEventListener('click', async () => {
+      if (uiState.clearBusy) return;
+      uiState.clearBusy = true;
+      uiState.clearError = '';
+      cloudPaused = true; // no sync may upload the list again while the cloud copy is deleted
+      if (cloudTimer) clearTimeout(cloudTimer);
+      cloudTimer = null;
+      renderApp();
+      let deleted = false;
+      try {
+        await cloudRun; // a sync already under way finishes first, so it cannot upload after the delete
+        deleted = await deleteVaultConfirmed(appState.settings.cloud.vaultId);
+      } catch {
+        deleted = false;
+      }
+      uiState.clearBusy = false;
+      cloudPaused = false;
+      if (!deleted) {
+        // Nothing is deleted: not the cloud copy, not this phone. The vault code stays, so it can be tried again.
+        uiState.clearError = t(lang, 'clear_cloud_failed');
+        return renderApp();
+      }
+      wipePhone();
+    });
+  }
+  const clearPhoneOnly = root.querySelector('#btn-clear-phone-only');
+  if (clearPhoneOnly) {
+    clearPhoneOnly.addEventListener('click', async () => {
+      if (uiState.clearBusy) return;
+      uiState.clearBusy = true;
+      cloudPaused = true;
+      if (cloudTimer) clearTimeout(cloudTimer);
+      cloudTimer = null;
+      await cloudRun; // a sync under way could otherwise save the old list back onto the phone
+      uiState.clearBusy = false;
+      cloudPaused = false;
+      wipePhone();
+    });
+  }
+  const clearCancel = root.querySelector('#btn-clear-cancel');
+  if (clearCancel) {
+    clearCancel.addEventListener('click', () => {
+      if (uiState.clearBusy) return;
+      uiState.clearSheetOpen = false;
+      uiState.clearError = '';
       renderApp();
     });
   }
@@ -2886,9 +3067,20 @@ function bindEvents(lang) {
     ? appState.leads.find((l) => l.id === uiState.selectedLeadId)
     : null;
 
+  const dncBtn = root.querySelector('#btn-detail-dnc');
+  if (dncBtn && currentLead) {
+    dncBtn.addEventListener('click', () => {
+      const on = !isDoNotContact(currentLead);
+      appState = setDoNotContact(appState, currentLead.id, on);
+      showSnack(t(lang, on ? 'snack_dnc_on' : 'snack_dnc_off'));
+      renderApp();
+    });
+  }
+
   const qaWa = root.querySelector('#btn-qa-whatsapp');
   if (qaWa && currentLead) {
     qaWa.addEventListener('click', () => {
+      if (!okToContact(currentLead, lang)) return;
       const msg = buildMessageForLead(currentLead, appState.settings, t(lang, 'followup_template'));
       const url = buildWhatsAppUrl(currentLead.handle, msg);
       if (typeof window !== 'undefined' && window.open) {
@@ -2904,6 +3096,7 @@ function bindEvents(lang) {
   const qaIg = root.querySelector('#btn-qa-instagram');
   if (qaIg && currentLead) {
     qaIg.addEventListener('click', async () => {
+      if (!okToContact(currentLead, lang)) return;
       const msg = buildMessageForLead(currentLead, appState.settings, t(lang, 'followup_template'));
       await copyTextToClipboard(msg);
       const url = buildInstagramWebUrl(currentLead.handle);
@@ -2920,6 +3113,7 @@ function bindEvents(lang) {
   const qaCopy = root.querySelector('#btn-qa-copy');
   if (qaCopy && currentLead) {
     qaCopy.addEventListener('click', async () => {
+      if (!okToContact(currentLead, lang)) return;
       const msg = buildMessageForLead(currentLead, appState.settings, t(lang, 'followup_template'));
       await copyTextToClipboard(msg);
       showSnack(t(lang, 'snack_copied'));
@@ -3138,6 +3332,7 @@ function bindEvents(lang) {
       uiState.templateSheetOpen = false;
       uiState.productSheetOpen = false;
       uiState.productPickerOpen = false;
+      if (!uiState.clearBusy) uiState.clearSheetOpen = false;
       renderApp();
     });
   }
@@ -3239,8 +3434,10 @@ function bindEvents(lang) {
         renderApp();
         try {
           await buyPro(plan);
-          appState = updateSettings(appState, { isPro: true, proPlan: plan });
+          // A new purchase: any hold from the shared Pro check was about an older one.
+          appState = updateSettings(appState, { isPro: true, proPlan: plan, proHold: '' });
           uiState.billingNotice = '';
+          syncProCheck({ midScreen: true });
         } catch (err) {
           uiState.billingNotice = t(lang, err && err.code === 'cancelled' ? 'purchase_cancelled' : 'purchase_failed');
         }
@@ -3259,8 +3456,11 @@ function bindEvents(lang) {
       const plan = await activeProPlan();
       if (plan) {
         acknowledgeOwned().catch(() => 0);
-        appState = updateSettings(appState, { isPro: true, proPlan: plan });
+        // As for a new purchase: Play just confirmed this one, so any hold from the shared Pro check is cleared
+        // here, not left to syncProCheck (which does nothing while another check is still running).
+        appState = updateSettings(appState, { isPro: true, proPlan: plan, proHold: '' });
         uiState.billingNotice = '';
+        syncProCheck({ midScreen: true });
       } else {
         uiState.billingNotice = t(lang, 'no_purchase_found');
       }
@@ -3298,13 +3498,64 @@ function bindEvents(lang) {
   }
 }
 
+/**
+ * The shared Pro check (lib/pro-gate.js, lib/pro-check.js). It never gives Pro and never deletes anything: it can
+ * only set or clear `settings.proHold`. Called when the app starts and when it comes back to the front, and with
+ * `midScreen` right after a purchase or a restore (then it may only give Pro back). While PRO_CHECK_PUBLIC_KEY is
+ * empty it asks no server and changes nothing.
+ */
+let proCheckBusy = false;
+async function syncProCheck({ midScreen = false } = {}) {
+  if (proCheckBusy) return;
+  proCheckBusy = true;
+  try {
+    // Switched off, the check does not even ask Play for a proof.
+    const proof = proCheckSwitchedOn() ? await ownedProProof().catch(() => null) : null;
+    const out = await proCheckOnFront({
+      proof,
+      midScreen,
+      getSettings: () => appState.settings,
+      onChange: (patch) => {
+        appState = updateSettings(appState, patch);
+        renderApp();
+      }
+    });
+    if (out && out.verdict !== uiState.proCheckVerdict) {
+      uiState.proCheckVerdict = out.verdict;
+      renderApp();
+    }
+  } catch {
+    /* the check is never allowed to break the app */
+  } finally {
+    proCheckBusy = false;
+  }
+}
+
+// A lead shared into the app is shown as a filled-in Add sheet for the seller to check and save, or the Pro sheet
+// when the list is at the free limit. The details are already in the draft fields.
+function openSharedDraft() {
+  uiState.sharedDraftWaiting = false;
+  if (!appState.settings.hasOnboarded) {
+    appState = updateSettings(appState, { hasOnboarded: true });
+  }
+  uiState.screen = 'today';
+  uiState.addSheetOpen = canAddActiveLead(appState);
+  uiState.proSheetOpen = !uiState.addSheetOpen;
+  if (uiState.addSheetOpen) showSnack(t(appState.settings.language, 'snack_share_prefilled'));
+}
+
 export async function initApp() {
   await loadDictionaries();
   appState = loadState();
   uiState.catchUp = computeCatchUpBanner(appState.leads, appState.settings, Date.now());
   // First run: nothing is "new" yet, so mark this build's what's-new line as seen.
-  appState = updateSettings(appState, { lastOpenedAt: Date.now(), ...(firstRunSettingsPatch(appState.settings) || {}) });
+  try {
+    appState = updateSettings(appState, { lastOpenedAt: Date.now(), ...(firstRunSettingsPatch(appState.settings) || {}) });
+  } catch {
+    /* not saved (storage full): the list is still shown, and the onSaveFailed listener says so */
+  }
   uiState.inPlayApp = detectPlayApp();
+  uiState.sharedDraftWaiting = false;
   uiState.screen = appState.settings.hasOnboarded ? 'today' : 'onboarding';
   // Web Share Target: Android shared a contact / profile link / text into the app.
   if (typeof window !== 'undefined' && hasSharePayload(window.location.search)) {
@@ -3314,13 +3565,10 @@ export async function initApp() {
     uiState.draftHandle = parsed.handle;
     uiState.draftSource = parsed.source;
     uiState.draftInterest = parsed.interest;
-    if (!appState.settings.hasOnboarded) {
-      appState = updateSettings(appState, { hasOnboarded: true });
-    }
-    uiState.screen = 'today';
-    uiState.addSheetOpen = canAddActiveLead(appState);
-    uiState.proSheetOpen = !uiState.addSheetOpen;
-    if (uiState.addSheetOpen) showSnack(t(appState.settings.language, 'snack_share_prefilled'));
+    // While the saved list cannot be read nothing can be added yet: the shared details wait until the seller has
+    // picked Restore or Start empty on that screen (openSharedDraft is called there).
+    if (loadFailure()) uiState.sharedDraftWaiting = true;
+    else openSharedDraft();
     try {
       window.history.replaceState(null, '', window.location.pathname);
     } catch {
@@ -3347,6 +3595,14 @@ export async function initApp() {
     }
   } catch {
     /* billing is optional */
+  }
+  // The shared Pro check: at start, and each time the app comes back to the front. Does nothing while
+  // PRO_CHECK_PUBLIC_KEY (lib/pro-check-config.js) is empty.
+  syncProCheck();
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') syncProCheck();
+    });
   }
   // Confirm any subscription Google has not been told about yet (else Google refunds it after 3 days).
   // Off the Play app there is no billing service and this does nothing.

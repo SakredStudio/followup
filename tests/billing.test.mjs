@@ -62,3 +62,16 @@ test('billing: user cancel surfaces as code "cancelled"', async () => {
   const { win } = fakeWindow({ showResult: 'abort' });
   await assert.rejects(buyPro('yearly', win), (e) => e.code === 'cancelled');
 });
+
+// Review fix (2026-12-18): a Restore purchase clears the shared Pro check's hold, as a new purchase does.
+// Otherwise a restored payer stays held when syncProCheck is already busy (it returns at once then).
+test('restore purchase clears proHold in the same patch that gives Pro, like the buy path', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const src = await readFile(new URL('../app.js', import.meta.url), 'utf8');
+  const start = src.indexOf("root.querySelector('#btn-restore-pro')");
+  assert.ok(start > 0);
+  const handler = src.slice(start, src.indexOf('syncProCheck(', start));
+  assert.match(handler, /updateSettings\(appState, \{ isPro: true, proPlan: plan, proHold: '' \}\)/);
+  const buy = src.slice(src.indexOf('await buyPro(plan)'));
+  assert.match(buy.slice(0, 400), /updateSettings\(appState, \{ isPro: true, proPlan: plan, proHold: '' \}\)/);
+});

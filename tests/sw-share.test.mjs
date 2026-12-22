@@ -69,8 +69,8 @@ test('sw: other requests are handled as before', async () => {
   const sw = loadServiceWorker();
   assert.equal(await sw.navigate(`${ORIGIN}/`), sw.shell); // plain start: from the cache
   assert.deepEqual(sw.fetched, []);
-  assert.equal(await sw.navigate(`${ORIGIN}/lib/new-file.js`, 'cors'), sw.fromHost); // not cached yet: fetched and stored
+  assert.equal(await sw.navigate(`${ORIGIN}/lib/new-file.js`, 'cors'), sw.fromHost); // not cached yet: fetched, never stored
   assert.equal(await sw.navigate(`${ORIGIN}/privacy.html?text=hello`), sw.fromHost); // not the share address
   assert.deepEqual(sw.fetched, [`${ORIGIN}/lib/new-file.js`, `${ORIGIN}/privacy.html?text=hello`]);
-  assert.deepEqual(sw.stored, [`${ORIGIN}/lib/new-file.js`, `${ORIGIN}/privacy.html?text=hello`]);
+  assert.deepEqual(sw.stored, [], 'only the checked install saves files (tests/sw-mixed-deploy.test.mjs)');
 });

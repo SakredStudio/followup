@@ -37,7 +37,7 @@ Vanilla JS PWA, no build step, no dependencies, ES modules, `node --test`. Every
 ### v3 — "the shop around the lead"
 - **Catalogue card (`lib/catalogue.js`, `lib/photos.js`)**: Settings → Catalogue: up to 3 products (free) / 10 (Pro) with name, ₹ price and a photo. Photos are resized on device to max 800 px and stored in IndexedDB `fub-photos`; `localStorage` only keeps the photo id. From a lead, *Send product card* → pick a product → the app draws a 1080×1350 PNG (photo, name, price, seller, share line) on a canvas and hands it to the Web Share sheet with files; if the browser cannot share files it downloads the PNG and opens `wa.me` with the product message (Instagram leads: message copied). A `contacted` event is logged.
 - **Encrypted cloud backup + multi-device (`lib/cloud.js`, Pro)**: Settings → Cloud backup. The phone derives an AES-GCM-256 key with PBKDF2 (200 000 iterations, SHA-256) from your passphrase + random 16-byte salt, encrypts the whole backup JSON, and PUTs `{salt, iv, data, updatedAt}` (base64) to `CLOUD_URL + '/v1/vault/' + vaultId`. The 16-byte hex `vaultId` is the only identifier — no account, no email. *Create vault* shows the vault code; *Restore / join* on another phone needs code + passphrase. Auto-sync uploads 30 s after a change while the app is open; manual *Sync now*. Every sync pulls the cloud copy, merges it into the phone (`syncVault` in `lib/cloud.js`: union of leads by id, newest edit of a lead wins; leads have no delete, only archive, so a merge never removes one) and then uploads; *Sync now* asks before merging when the cloud copy has something new, and Cancel uploads nothing. The upload names the cloud copy it was merged from (`base`), and the worker answers 409 when another phone uploaded in between, so the app pulls and merges again. The worker keeps its write limits in D1 (`worker/migrations/0002_rate_limit.sql`) and caps an upload at 1.99 MB. An upload can also carry a proof of purchase (`ownedProProof` in `lib/billing.js`: the product id and Play purchase token of the active Pro subscription, read from Play each time), which the worker can require (403 without one) and does not store; this is switched off on both sides for now (`SEND_PROOF` in `lib/cloud.js`, `REQUIRE_PROOF` in `worker/wrangler.toml`). The derived key stays in `localStorage` on the phone so sync can run without re-asking; it is stripped from JSON exports and from the vault payload.
-  - `CLOUD_URL` in `lib/cloud.js` is `''` by default → Settings shows **"Not available yet"** and nothing is sent. The server is a Cloudflare Worker in `../worker/` (`wrangler.toml` with D1 binding `DB`, `schema.sql`, `src/index.js`: PUT/GET/DELETE, 2 MB cap, CORS for `https://sakredstudio.github.io`, per-IP rate limit 30/min, 409 when an older copy is pushed). **Not deployed.** To switch it on: create the D1 database, run `schema.sql`, `npx wrangler deploy`, set `CLOUD_URL`, bump the SW cache.
+  - The server is the Cloudflare Worker `followup-vault` in `../worker/` (`wrangler.toml` with D1 binding `DB`, `schema.sql`, `migrations/0002_rate_limit.sql`, `src/index.js`: PUT/GET/DELETE, 1.99 MB cap, CORS for `https://followup.sakredstudio.ca` and `https://sakredstudio.github.io`, 30 requests a minute per address in the Worker's memory plus write limits kept in D1, 409 when an older copy is pushed). It is **deployed** (since 2026-10-25, `worker/wrangler.toml`), and `CLOUD_URL` in `lib/cloud.js` holds its address. An empty `CLOUD_URL` would mean not configured: Settings then shows **"Not available yet"** and nothing is sent.
 - **Team of two (`lib/merge.js`, Pro)**: Settings → Team of two. Built on the vault: the assistant enters the same vault code + passphrase on their phone; both phones sync through it. Settings → *This phone's name* stamps every event with `by`; Today rows show "Last by <phone> · when" and the timeline shows the device per entry. Merge rule on sync: union of leads by id, newest `updatedAt` per lead wins; events unioned by id; tags by name; catalogue by id; local settings win (remote fills missing templates). No invite codes beyond the vault code — honest and simple.
 - **Self digest on WhatsApp**: Settings → *Send me today's list on WhatsApp* opens `wa.me/<your own number>` with today's + overdue leads pre-typed. You tap Send (needs your number in Profile).
 - **Festival reactivation**: during a festival window (Diwali: 30 days before → 2 days after; Raksha Bandhan: 10 days before → 1 after; wedding season Nov–Feb) Today shows a *Reactivate* card listing cold leads (no touch in 30+ days, not Lost / Not interested / archived; Converted customers included as re-order leads) with one tap *Reactivate N → tomorrow* (confirm, then every cold lead is rescheduled to tomorrow at your reminder hour). You still message each one yourself.
@@ -54,8 +54,8 @@ WhatsApp Business API automation, reading chats, bulk messaging, ads, lead buyin
 
 ## Running & Testing Locally
 ```bash
-# Run unit & acceptance tests (Node 20+ built-in test runner; WebCrypto is used by the cloud tests)
-node --test projects/followup-buddy/app/tests/*.test.mjs
+# Run unit & acceptance tests (Node 22, as the publish workflow uses; built-in test runner; WebCrypto is used by the cloud tests)
+cd projects/followup-buddy/app && node --test tests/*.test.mjs
 
 # Serve static PWA
 npx serve projects/followup-buddy/app
@@ -65,10 +65,16 @@ Tests: `tests/*.test.mjs` — one per pure module (`notify`, `pipeline`, `stats`
 
 ## Deploy (GitHub Pages)
 
-Live at https://followup.sakredstudio.ca/. The public repo `SakredStudio/followup` is a deploy mirror of this folder; the monorepo is the source of truth. From the sakred-os root, on master:
+Live at https://followup.sakredstudio.ca/. The public repo `SakredStudio/followup` is a deploy mirror of this folder; the monorepo is the source of truth. That repo refuses `git subtree push` (its history is not the subtree's), so a release is one new commit on top of its `main` that holds exactly this folder, made with `git commit-tree`. From the sakred-os root, on an up-to-date master, in PowerShell 5.1:
 
 ```
-git subtree push --prefix=projects/followup-buddy/app https://github.com/SakredStudio/followup.git main
+cd C:\sakred-os; git checkout master; git pull
+git fetch https://github.com/SakredStudio/followup.git main
+$parent = git rev-parse FETCH_HEAD
+$tree = git rev-parse "master:projects/followup-buddy/app"
+$commit = git commit-tree $tree -p $parent -m "Kal Pakka build NN (sakred-os $(git rev-parse --short master))"
+git diff --stat $parent $commit
+git push https://github.com/SakredStudio/followup.git "${commit}:refs/heads/main"
 ```
 
-The workflow in `.github/workflows/deploy.yml` runs the tests and publishes the folder. Bump `CACHE_NAME` in `sw.js` first (currently `followup-buddy-v10`; the prefix keeps the old name on purpose) and keep every new file in `PRECACHE_ASSETS` (the acceptance test checks it).
+The commit is built from what is committed on master, not from files on disk, so Windows line endings in the checkout do not matter. The workflow in `.github/workflows/deploy.yml` runs the tests on Node 22 in a copy that has only this folder (no `../worker`, no `../store`), and publishes only when they pass. Before a release raise `CACHE_NAME` in `sw.js` and `APP_BUILD` in `lib/version.js` together (the prefix `followup-buddy-v` keeps the old name on purpose; `tests/nudges.test.mjs` checks that the two agree) and keep every new file in `PRECACHE_ASSETS` (the acceptance test checks it). Installed phones pick up a release only when `CACHE_NAME` changes.
