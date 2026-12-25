@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://followup.sakredstudio.ca/sitemap.xml
